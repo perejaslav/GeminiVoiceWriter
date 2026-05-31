@@ -3,19 +3,21 @@ import json
 import os
 from typing import Any, Optional
 
+from services.defaults import DEFAULT_GEMINI_MODEL, DEFAULT_PROVIDER
+
 
 class ConfigManager:
-    """Manages application configuration persistence."""
+
     
     DEFAULT_SETTINGS = {
-        "provider": "gemini",
+        "provider": DEFAULT_PROVIDER,
         "api_keys": {
             "gemini": "",
             "openrouter": "",
             "openai": ""
         },
-        "model": "gemini-2.5-flash",
-        "hotkey": "alt+`",
+        "model": DEFAULT_GEMINI_MODEL,
+
         "cancel_hotkey": "alt+1",
         "hotkey_mode": "toggle",
         "audio_device": None,

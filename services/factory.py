@@ -1,10 +1,11 @@
 """Factory for creating transcription providers."""
 from typing import Type
-
+"""Factory for creating transcription providers."""
 from .base import TranscriptionProvider
 from .gemini_provider import GeminiProvider
 from .openrouter_provider import OpenRouterProvider
 from .openai_provider import OpenAIProvider
+from .defaults import DEFAULT_PROVIDER_MODELS
 
 
 class ProviderFactory:
@@ -41,13 +42,8 @@ class ProviderFactory:
         
         # Use default model if not specified
         if model is None:
-            default_models = {
-                "gemini": "gemini-2.5-flash",
-                "openrouter": "openai/whisper-large-v3",
-                "openai": "whisper-1",
-            }
-            model = default_models.get(provider_name, "")
-        
+            model = DEFAULT_PROVIDER_MODELS.get(provider_name, "")
+
         return provider_class(api_key=api_key, model=model)
     
     @classmethod

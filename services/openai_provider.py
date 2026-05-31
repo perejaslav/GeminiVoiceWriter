@@ -116,13 +116,4 @@ class OpenAIProvider(TranscriptionProvider):
         cost_per_min = self.COST_PER_MINUTE.get(self.model, 0.006)
         return (duration_seconds / 60.0) * cost_per_min
     
-    def _get_audio_duration(self, audio_path: str) -> float:
-        """Get audio file duration in seconds."""
-        try:
-            import wave
-            with wave.open(audio_path, 'rb') as wf:
-                frames = wf.getnframes()
-                rate = wf.getframerate()
-                return frames / float(rate)
-        except Exception:
-            return 0.0
+

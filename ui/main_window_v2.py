@@ -22,12 +22,13 @@ import sounddevice as sd
 import pyautogui
 import pyperclip
 import keyboard
-import google.generativeai as genai
 
 from ui.recording_widget import RecordingWidget
 from utils.logger import get_logger
 from utils.history_manager import HistoryManager, TranscriptionRecord
 from core.chunked_transcriber import ChunkedTranscriber
+from services.defaults import DEFAULT_GEMINI_MODEL, resolve_selected_model
+from services.gemini_rest import DEFAULT_PROMPT as GEMINI_REST_PROMPT, GeminiRestError, transcribe_audio_file
 
 # Initialize logger
 log = get_logger()
@@ -48,6 +49,16 @@ CYRILLIC_TO_LATIN = {
 
 # Scan code for grave/backtick key (`) - keyboard library doesn't support it by name
 GRAVE_SCANCODE = 41
+
+GEMINI_MODEL_OPTIONS = [
+    ("Gemini 2.5 Flash (Рекомендуется)", "gemini-2.5-flash"),
+    ("Gemini 3 Flash Preview", "gemini-3-flash-preview"),
+    ("Gemini 3.1 Flash-Lite Preview", "gemini-3.1-flash-lite-preview"),
+    ("Gemini 3.1 Pro Preview", "gemini-3.1-pro-preview"),
+    ("Gemini 2.0 Flash (Быстрый)", "gemini-2.0-flash"),
+    ("Gemini 2.0 Flash-Lite (Экономный)", "gemini-2.0-flash-lite"),
+    ("Gemini 2.5 Pro (Профессиональный)", "gemini-2.5-pro"),
+]
 
 def convert_hotkey_cyrillic(hotkey: str) -> str:
     """Convert cyrillic characters in hotkey to their Latin equivalents."""
@@ -222,7 +233,7 @@ class MainWindowV2(QMainWindow):
         
         sidebar_layout.addStretch()
         
-        version = QLabel("Gemini Voice Writer v2.0")
+        version = QLabel("Gemini Voice Writer v2.1.0")
         version.setObjectName("version")
         sidebar_layout.addWidget(version)
         
@@ -404,16 +415,7 @@ class MainWindowV2(QMainWindow):
         
         self.model_combo = QComboBox()
         self.model_combo.setObjectName("input")
-        models = [
-            ("Gemini 2.5 Flash (Рекомендуется)", "gemini-2.5-flash"),
-            ("Gemini 3 Flash Preview", "gemini-3-flash-preview"),
-            ("Gemini 3.1 Flash-Lite Preview", "gemini-3.1-flash-lite-preview"),
-            ("Gemini 3.1 Pro Preview", "gemini-3.1-pro-preview"),
-            ("Gemini 2.0 Flash (Быстрый)", "gemini-2.0-flash"),
-            ("Gemini 2.0 Flash-Lite (Экономный)", "gemini-2.0-flash-lite"),
-            ("Gemini 2.5 Pro (Профессиональный)", "gemini-2.5-pro"),
-        ]
-        for name, value in models:
+        for name, value in GEMINI_MODEL_OPTIONS:
             self.model_combo.addItem(name, value)
         card_layout.addWidget(self.model_combo)
         
@@ -762,71 +764,44 @@ class MainWindowV2(QMainWindow):
     def _do_retranscribe(self, audio_file: str, duration: float, history_index: int):
         """Background re-transcription using REST API."""
         try:
-            import base64
-            import requests
-            
             api_key = self.api_key_input.text().strip()
-            model = self.model_combo.currentData() or "gemini-2.5-flash"
-            
+
+
             log.info(f"[RETRANSCRIBE] Starting: {audio_file}")
             log.info(f"[RETRANSCRIBE] Model: {model}")
             
-            with open(audio_file, 'rb') as f:
-                audio_bytes = f.read()
-            
-            log.debug(f"[RETRANSCRIBE] File size: {len(audio_bytes)/1024:.1f} KB")
-            
+            log.debug(f"[RETRANSCRIBE] File exists: {os.path.exists(audio_file)}")
             mime_type = "audio/flac" if audio_file.endswith('.flac') else "audio/wav"
-            
-            # REST API request (bypasses SDK regional restrictions)
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
-            payload = {
-                "contents": [{
-                    "parts": [
-                        {"text": "Transcribe this audio exactly as spoken. Use Cyrillic for Russian words and Latin script for English technical terms, brand names, acronyms, and anglicisms. Do not transliterate English terms into Cyrillic. Normalize keyboard shortcuts in the form 'Ctrl + Shift + V', 'Alt + 1', 'Ctrl + C'. Add natural punctuation and capitalization. Return ONLY the final transcribed text."},
-                        {"inline_data": {"mime_type": mime_type, "data": base64.b64encode(audio_bytes).decode('utf-8')}}
-                    ]
-                }]
-            }
-            
+
             log.debug("[RETRANSCRIBE] Sending to REST API...")
             t0 = time.time()
-            
-            # Proxy support
-            proxies = None
-            proxy_url = self._get_effective_proxy()
-            if proxy_url:
-                proxies = {"http": proxy_url, "https": proxy_url}
-            
-            response = requests.post(url, json=payload, timeout=60, proxies=proxies)
-            
+            text = transcribe_audio_file(
+                api_key=api_key,
+                model=model,
+                prompt=GEMINI_REST_PROMPT,
+                audio_path=audio_file,
+                mime_type=mime_type,
+                proxy_url=self._get_effective_proxy(),
+                timeout=60,
+            )
             t1 = time.time()
-            print(f"[RETRANSCRIBE] API response in {t1-t0:.2f}s, status={response.status_code}")
-            
-            if response.status_code != 200:
-                error_msg = response.text[:200] if response.text else f"HTTP {response.status_code}"
-                raise Exception(f"API error {response.status_code}: {error_msg}")
-            
-            result = response.json()
-            text = ""
-            if "candidates" in result and result["candidates"]:
-                candidate = result["candidates"][0]
-                if "content" in candidate and "parts" in candidate["content"]:
-                    text = candidate["content"]["parts"][0].get("text", "").strip()
-            
+            print(f"[RETRANSCRIBE] API response in {t1-t0:.2f}s")
             print(f"[RETRANSCRIBE] Result: '{text[:100]}...'")
-            
+
             # Emit signal to update UI in main thread (history update happens there)
             self.signals.retranscribe_finished.emit(text, history_index)
             
             print(f"[RETRANSCRIBE] Complete!")
             
+        except GeminiRestError as e:
+            print(f"[RETRANSCRIBE] Error: {e}")
+            self.signals.error.emit(f"Re-transcribe error: {str(e)[:40]}")
         except Exception as e:
             print(f"[RETRANSCRIBE] Error: {e}")
             import traceback
             traceback.print_exc()
             self.signals.error.emit(f"Re-transcribe error: {str(e)[:40]}")
-    
+
     def _delete_history_item(self, index: int):
         """Delete a single history item by index."""
         if 0 <= index < len(self.history):
@@ -921,7 +896,7 @@ class MainWindowV2(QMainWindow):
         
         # Save to SQLite database
         try:
-            model = self.model_combo.currentData() or "gemini-2.5-flash"
+            model = self.model_combo.currentData() or DEFAULT_GEMINI_MODEL
             record = TranscriptionRecord(
                 text=text,
                 duration=duration,
@@ -1223,16 +1198,16 @@ class MainWindowV2(QMainWindow):
         for hk in getattr(self, '_registered_hotkeys', []):
             try:
                 keyboard.remove_hotkey(hk)
-            except:
-                pass
+            except Exception as e:
+                log.warning(f"Failed to remove hotkey {hk}: {e}")
         self._registered_hotkeys = []
         
         # Unhook all keyboard hooks and re-register (более надёжный способ)
         try:
             keyboard.unhook_all_hotkeys()
-        except:
-            pass
-        
+        except Exception as e:
+            log.warning(f"Failed to unhook all hotkeys before re-register: {e}")
+
         # Main hotkey (start/stop recording)
         hotkey_raw = self.hotkey_input.text().strip() or "alt+1"
         
@@ -1270,10 +1245,10 @@ class MainWindowV2(QMainWindow):
         if hasattr(self, '_grave_hook') and self._grave_hook:
             try:
                 keyboard.unhook(self._grave_hook)
-            except:
-                pass
+            except Exception as e:
+                log.warning(f"Failed to unhook grave hook: {e}")
             self._grave_hook = None
-        
+
         def on_key_event(event):
             # Filter: only grave key (scan code 41) on key down
             if event.scan_code != GRAVE_SCANCODE:
@@ -1705,9 +1680,9 @@ class MainWindowV2(QMainWindow):
         
         # Get proxy if configured
         proxy_url = self._get_effective_proxy()
-        model = self.model_combo.currentData() or "gemini-2.5-flash"
+        model = resolve_selected_model(self.model_combo.currentData())
         language = self.language_combo.currentData() or "Russian"
-        
+
         # Create ChunkedTranscriber for fast parallel transcription
         self._chunked_transcriber = ChunkedTranscriber(
             api_key=self.api_key_input.text().strip(),
@@ -1862,72 +1837,49 @@ class MainWindowV2(QMainWindow):
     
     def _process_audio(self, audio_file, duration):
         """Process audio using REST API (fallback)."""
-        model = self.model_combo.currentData() or "gemini-2.5-flash"
+        model = resolve_selected_model(self.model_combo.currentData())
         log.info(f"Processing audio (REST fallback): {audio_file}, duration: {duration:.1f}s, model: {model}")
         self._process_audio_standard(audio_file, duration)
     
     def _process_audio_standard(self, audio_file, duration):
         """Process audio using direct REST API (bypasses SDK regional restrictions)."""
         try:
-            import base64
-            import requests
-            t0 = time.time()
-            
             api_key = self.api_key_input.text().strip()
-            model = self.model_combo.currentData() or "gemini-2.5-flash"
+
+            model = resolve_selected_model(self.model_combo.currentData())
             cost = (duration / 60.0) * 0.0015
-            
+
             # Замер: размер файла
             file_size = os.path.getsize(audio_file) / 1024
             log.debug(f"Audio file size: {file_size:.1f} KB")
             
-            # Читаем и кодируем аудио
+            # Читаем аудио
             t1 = time.time()
-            with open(audio_file, 'rb') as f:
-                audio_bytes = f.read()
-            
             mime_type = "audio/flac" if audio_file.endswith('.flac') else "audio/wav"
-            audio_base64 = base64.b64encode(audio_bytes).decode('utf-8')
             t2 = time.time()
             log.debug(f"Audio prepare time: {t2-t1:.3f}s")
-            
-            # Прямой REST API запрос (обходит ограничения SDK)
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
-            payload = {
-                "contents": [{
-                    "parts": [
-                        {"text": "Transcribe this audio exactly as spoken. Use Cyrillic for Russian words and Latin script for English technical terms, brand names, acronyms, and anglicisms. Do not transliterate English terms into Cyrillic. Normalize keyboard shortcuts in the form 'Ctrl + Shift + V', 'Alt + 1', 'Ctrl + C'. Add natural punctuation and capitalization. Return ONLY the final transcribed text."},
-                        {"inline_data": {"mime_type": mime_type, "data": audio_base64}}
-                    ]
-                }]
-            }
-            
-            # Proxy support
-            proxies = None
-            proxy_url = self._get_effective_proxy()
-            if proxy_url:
-                proxies = {"http": proxy_url, "https": proxy_url}
-                log.info("Using configured proxy mode for request")
-            
-            response = requests.post(url, json=payload, timeout=60, proxies=proxies)
+
+            text = transcribe_audio_file(
+                api_key=api_key,
+                model=model,
+                prompt=GEMINI_REST_PROMPT,
+                audio_path=audio_file,
+                mime_type=mime_type,
+                proxy_url=self._get_effective_proxy(),
+                timeout=60,
+            )
             t3 = time.time()
-            
-            if response.status_code != 200:
-                error_msg = response.json().get('error', {}).get('message', response.text)
-                raise Exception(f"API error {response.status_code}: {error_msg}")
-            
-            result = response.json()
-            text = result.get('candidates', [{}])[0].get('content', {}).get('parts', [{}])[0].get('text', '')
-            text = text.strip()
+            if not text:
+                raise GeminiRestError("Gemini returned no transcribable text")
             
             log.info(f"Transcription completed in {t3-t2:.2f}s (total: {t3-t0:.2f}s)")
             log.info(f"Transcribed {len(text)} characters")
             self.signals.finished.emit(text, duration, cost)
             
-        except Exception as e:
+        except GeminiRestError as e:
             log.error(f"Transcription error: {e}")
             self.signals.error.emit(str(e))
-    
+
     def _on_transcription_finished(self, text, duration, cost):
         # Prevent double paste
         if getattr(self, '_paste_in_progress', False):
@@ -1950,9 +1902,10 @@ class MainWindowV2(QMainWindow):
             try:
                 self._old_clipboard = pyperclip.paste()
                 self._restore_clipboard = True
-            except:
+            except Exception as e:
+                log.warning(f"Failed to read clipboard before paste restore: {e}")
                 self._old_clipboard = ""
-        
+
         # Копируем в буфер (всегда если нужна вставка, или если включено копирование)
         if need_paste or need_copy:
             pyperclip.copy(text)
@@ -2031,10 +1984,10 @@ class MainWindowV2(QMainWindow):
             old = getattr(self, '_old_clipboard', '')
             if old:
                 pyperclip.copy(old)
-        except:
-            pass
+        except Exception as e:
+            log.warning(f"Failed to restore clipboard contents: {e}")
         self._restore_clipboard = False
-    
+
     def _do_update_ui(self):
         """Update UI after transcription."""
         # Reset paste flag
@@ -2094,8 +2047,8 @@ class MainWindowV2(QMainWindow):
         # Unregister all hotkeys
         try:
             keyboard.unhook_all_hotkeys()
-        except:
-            pass
+        except Exception as e:
+            log.warning(f"Failed to unhook all hotkeys during quit: {e}")
         
         # Close database connection
         if hasattr(self, 'history_manager'):

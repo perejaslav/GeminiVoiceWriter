@@ -6,6 +6,9 @@ from datetime import datetime
 import requests
 
 from .base import TranscriptionProvider, TranscriptionResult, TranscriptionError
+from utils.logger import get_logger
+
+log = get_logger()
 
 
 class OpenRouterProvider(TranscriptionProvider):
@@ -94,8 +97,8 @@ class OpenRouterProvider(TranscriptionProvider):
                 try:
                     error_data = response.json()
                     error_msg = error_data.get('error', {}).get('message', response.text)
-                except:
-                    pass
+                except Exception:
+                    log.debug("Could not parse error response as JSON, using raw text")
                 formatted_error = self.format_error(response.status_code, error_msg)
                 raise TranscriptionError(formatted_error, error_code=response.status_code, provider=self.PROVIDER_NAME)
             
@@ -159,13 +162,4 @@ class OpenRouterProvider(TranscriptionProvider):
         cost_per_min = self.COST_PER_MINUTE.get(self.model, 0.001)
         return (duration_seconds / 60.0) * cost_per_min
     
-    def _get_audio_duration(self, audio_path: str) -> float:
-        """Get audio file duration in seconds."""
-        try:
-            import wave
-            with wave.open(audio_path, 'rb') as wf:
-                frames = wf.getnframes()
-                rate = wf.getframerate()
-                return frames / float(rate)
-        except Exception:
-            return 0.0
+

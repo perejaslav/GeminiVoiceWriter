@@ -1,21 +1,19 @@
 # Core dependencies
-google-generativeai
-google-genai>=1.0.0    # New unified SDK with Live API
+google-genai>=1.0.0    # Unified Gemini SDK
 websockets             # WebSocket with proxy support
-pyaudio
 keyboard
 pyautogui
 pyperclip
 PyQt6
 
-# New dependencies for v2
-sounddevice          # Non-blocking audio recording
-scipy                # WAV file handling for sounddevice
-soundfile            # FLAC/WAV save support used by core/recorder.py
-openai               # OpenAI Whisper API
-requests             # HTTP requests for OpenRouter
-pynput               # Keyboard simulation for text injection
+# Audio / transcription dependencies
+sounddevice            # Non-blocking audio recording
+scipy                  # WAV helpers
+soundfile              # FLAC/WAV save + duration inspection
+openai                 # OpenAI Whisper API
+requests               # HTTP requests for Gemini/OpenRouter fallback
+pynput                 # Keyboard simulation for text injection
 
 # Testing
 pytest
-hypothesis           # Property-based testing
+hypothesis             # Property-based testing

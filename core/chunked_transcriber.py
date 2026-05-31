@@ -8,6 +8,7 @@ import requests
 import wave
 import io
 
+from services.defaults import DEFAULT_GEMINI_MODEL
 from utils.logger import get_logger
 
 log = get_logger()
@@ -27,7 +28,7 @@ class ChunkedTranscriber:
     def __init__(
         self,
         api_key: str,
-        model: str = "gemini-2.5-flash",
+        model: str = DEFAULT_GEMINI_MODEL,
         proxy_url: Optional[str] = None,
         language: str = "Russian",
         on_chunk_result: Optional[Callable[[int, str], None]] = None,
@@ -146,7 +147,7 @@ class ChunkedTranscriber:
                 )
             
             # REST API request
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent?key={self.api_key}"
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent"
             payload = {
                 "contents": [{
                     "parts": [
@@ -155,13 +156,17 @@ class ChunkedTranscriber:
                     ]
                 }]
             }
+            headers = {
+                "x-goog-api-key": self.api_key,
+                "Content-Type": "application/json",
+            }
             
             # Proxy support
             proxies = None
             if self.proxy_url:
                 proxies = {"http": self.proxy_url, "https": self.proxy_url}
             
-            response = requests.post(url, json=payload, timeout=30, proxies=proxies)
+            response = requests.post(url, json=payload, timeout=30, proxies=proxies, headers=headers)
             
             if response.status_code != 200:
                 log.error(f"[CHUNKED] Chunk {chunk_idx} API error: {response.status_code}")
@@ -169,6 +174,8 @@ class ChunkedTranscriber:
             
             result = response.json()
             text = result.get('candidates', [{}])[0].get('content', {}).get('parts', [{}])[0].get('text', '').strip()
+            if not text:
+                raise ValueError("Gemini returned no transcribable text for chunk")
             
             t1 = time.time()
             log.info(f"[CHUNKED] Chunk {chunk_idx} done in {t1-t0:.2f}s: '{text[:50]}...'")

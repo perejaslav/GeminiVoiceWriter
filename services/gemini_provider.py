@@ -2,17 +2,20 @@
 import os
 from datetime import datetime
 
-import google.generativeai as genai
+from google import genai
 
 from .base import TranscriptionProvider, TranscriptionResult, TranscriptionError
+from .defaults import DEFAULT_GEMINI_MODEL
+from utils.logger import get_logger
+
+log = get_logger()
 
 
 class GeminiProvider(TranscriptionProvider):
-    """Google Gemini transcription provider using google-generativeai SDK."""
-    
+    """Google Gemini transcription provider using the unified google-genai SDK."""
+
     PROVIDER_NAME = "gemini"
-    
-    # Cost per minute for different models (approximate)
+
     COST_PER_MINUTE = {
         "gemini-2.5-flash": 0.0015,
         "gemini-2.0-flash": 0.0012,
@@ -26,53 +29,32 @@ class GeminiProvider(TranscriptionProvider):
         "gemini-1.5-flash": 0.0015,
         "gemini-1.5-pro": 0.0020,
     }
-    
+
     TRANSCRIPTION_PROMPT = """Please transcribe the following audio file exactly as spoken.
 Apply proper punctuation and capitalization.
 Return ONLY the transcribed text, no additional commentary or formatting."""
-    
-    def __init__(self, api_key: str, model: str = "gemini-2.5-flash"):
-        """Initialize Gemini provider.
-        
-        Args:
-            api_key: Google AI API key
-            model: Gemini model to use
-        """
+
+    def __init__(self, api_key: str, model: str = DEFAULT_GEMINI_MODEL):
         super().__init__(api_key, model)
-        genai.configure(api_key=self.api_key)
-        self._model = genai.GenerativeModel(self.model)
-    
+        self._client = genai.Client(api_key=self.api_key)
+
     def transcribe(self, audio_path: str) -> TranscriptionResult:
-        """Transcribe audio using Gemini API.
-        
-        Args:
-            audio_path: Path to audio file
-            
-        Returns:
-            TranscriptionResult with transcribed text
-            
-        Raises:
-            TranscriptionError: If transcription fails
-        """
         if not os.path.exists(audio_path):
             raise TranscriptionError(f"Audio file not found: {audio_path}", provider=self.PROVIDER_NAME)
-        
-        # Get audio duration for cost calculation
+
         duration = self._get_audio_duration(audio_path)
-        
+        uploaded_file = None
+
         try:
-            # Upload file to Gemini
-            audio_file = genai.upload_file(path=audio_path)
-            
-            # Generate transcription
-            response = self._model.generate_content([
-                self.TRANSCRIPTION_PROMPT,
-                audio_file
-            ])
-            
-            text = response.text.strip()
+            uploaded_file = self._client.files.upload(file=audio_path)
+            response = self._client.models.generate_content(
+                model=self.model,
+                contents=[self.TRANSCRIPTION_PROMPT, uploaded_file],
+            )
+
+            text = self._extract_gemini_text(response)
             cost = self._calculate_cost(duration)
-            
+
             return TranscriptionResult(
                 text=text,
                 duration=duration,
@@ -80,15 +62,14 @@ Return ONLY the transcribed text, no additional commentary or formatting."""
                 model=self.model,
                 provider=self.PROVIDER_NAME,
                 timestamp=datetime.now(),
-                raw_response={"candidates": str(response.candidates) if response.candidates else ""}
+                raw_response={"candidates": str(getattr(response, 'candidates', ''))},
             )
-            
+
         except Exception as e:
             error_msg = str(e)
             error_code = 500
-            
-            # Try to extract error code
-            if hasattr(e, 'code'):
+
+            if hasattr(e, "code"):
                 error_code = e.code
             elif "400" in error_msg:
                 error_code = 400
@@ -98,93 +79,60 @@ Return ONLY the transcribed text, no additional commentary or formatting."""
                 error_code = 403
             elif "429" in error_msg:
                 error_code = 429
-            
+
             formatted_error = self.format_error(error_code, error_msg)
             raise TranscriptionError(formatted_error, error_code=error_code, provider=self.PROVIDER_NAME)
-    
+        finally:
+            if uploaded_file and getattr(uploaded_file, "name", None):
+                try:
+                    self._client.files.delete(name=uploaded_file.name)
+                except Exception as e:
+                    log.debug(f"Failed to clean up uploaded file: {e}")
+
     def validate_api_key(self) -> bool:
-        """Validate Gemini API key format.
-        
-        Gemini API keys typically start with 'AI' and are 39 characters long.
-        
-        Returns:
-            True if API key format appears valid
-        """
         if not self.api_key:
             return False
-        # Gemini keys are typically 39 chars and start with 'AI'
-        return len(self.api_key) >= 30 and self.api_key.startswith('AI')
-    
+        return len(self.api_key) >= 30 and self.api_key.startswith("AI")
+
     def get_models(self) -> list[dict]:
-        """Get available Gemini models.
-        
-        Returns:
-            List of model dictionaries
-        """
         return [
             {
                 "id": "gemini-2.5-flash",
                 "name": "Gemini 2.5 Flash",
-                "description": "Balanced speed and quality for most tasks"
+                "description": "Balanced speed and quality for most tasks",
             },
             {
                 "id": "gemini-3-flash-preview",
                 "name": "Gemini 3 Flash Preview",
-                "description": "Newer fast multimodal preview model"
+                "description": "Newer fast multimodal preview model",
             },
             {
                 "id": "gemini-3.1-flash-lite-preview",
                 "name": "Gemini 3.1 Flash-Lite Preview",
-                "description": "Newest lightweight fast preview model"
+                "description": "Newest lightweight fast preview model",
             },
             {
                 "id": "gemini-3.1-pro-preview",
                 "name": "Gemini 3.1 Pro Preview",
-                "description": "Highest-quality preview model in the current API list"
+                "description": "Highest-quality preview model in the current API list",
             },
             {
                 "id": "gemini-2.0-flash",
                 "name": "Gemini 2.0 Flash",
-                "description": "Fast multimodal model with broad availability"
+                "description": "Fast multimodal model with broad availability",
             },
             {
                 "id": "gemini-2.0-flash-lite",
                 "name": "Gemini 2.0 Flash-Lite",
-                "description": "Cheapest lightweight option for short commands"
+                "description": "Cheapest lightweight option for short commands",
             },
             {
                 "id": "gemini-2.5-pro",
                 "name": "Gemini 2.5 Pro",
-                "description": "Best quality for complex transcriptions"
+                "description": "Best quality for complex transcriptions",
             },
         ]
-    
+
     def _calculate_cost(self, duration_seconds: float) -> float:
-        """Calculate transcription cost based on duration.
-        
-        Args:
-            duration_seconds: Audio duration in seconds
-            
-        Returns:
-            Estimated cost in USD
-        """
         cost_per_min = self.COST_PER_MINUTE.get(self.model, 0.0015)
         return (duration_seconds / 60.0) * cost_per_min
-    
-    def _get_audio_duration(self, audio_path: str) -> float:
-        """Get audio file duration in seconds.
-        
-        Args:
-            audio_path: Path to audio file
-            
-        Returns:
-            Duration in seconds
-        """
-        try:
-            import wave
-            with wave.open(audio_path, 'rb') as wf:
-                frames = wf.getnframes()
-                rate = wf.getframerate()
-                return frames / float(rate)
-        except Exception:
-            return 0.0
